@@ -16,6 +16,9 @@ PARKING_HOSTS = (
     "smartname", "oversee.net", "internettraffic", "domainsponsor",
     "skenzo", "teaminternet", "parkweb", "parkingspa", "domainapps",
     "247parking", "parkme", "domainprofi", "expiereddomains",
+    # Почтовые заглушки доменов-опечаток (DNS 24.12.2026): на первой стоит
+    # большинство двойников Яндекса и Mail.ru, на второй — Gmail и Outlook.
+    "blackhole.mx", "h-email.net",
 )
 
 _KEYBOARD_RUNS = ("qwerty", "asdf", "zxcv", "qazwsx", "12345", "йцукен", "987654")

@@ -15,6 +15,7 @@ from core.canary import CanaryWatch, canary_address
 from core.verdict import verdict_confidence
 from core.cleaner import EmailCleaner, normalize_for_dedup
 from core.filters import SpamFilter
+from core.lookalike import suggestion_text, unmix_address
 from core.github_parser import BlacklistDownloader
 from core.network import NetworkValidator, PROXY_MAX_CONSECUTIVE_FAILS
 from core.ai_engine import EmailAI
@@ -348,7 +349,8 @@ class ValidationPipeline(RunControlMixin, PipelineSetupMixin, EnrichmentMixin,
                         data["verdict_basis"] = basis
 
                     data["validated_at"] = cached_stamp
-                    self._mark_typo_domain(email, data, cached["mx"])
+                    self._mark_typo_domain(email, data, cached["mx"],
+                                           near=str(cached["status"]).lower() != "valid")
 
                     with self._cache_lock:
                         self._cache_hits += 1
@@ -371,9 +373,11 @@ class ValidationPipeline(RunControlMixin, PipelineSetupMixin, EnrichmentMixin,
                 raw_status = res["status"]
                 warn_if_proxies_dead()
 
-                if (raw_status == "invalid"
-                        and "No MX" in res.get("reason", "")
-                        and fix_typos):
+                # Смешение алфавитов даёт честный отказ и на живом домене:
+                # ящика с русской «а» нет, а латинский рядом вполне может быть.
+                if (raw_status == "invalid" and fix_typos
+                        and ("No MX" in res.get("reason", "")
+                             or unmix_address(email))):
                     suggestion = self.cleaner.suggest_domain_fix(email)
                     if suggestion and suggestion != email:
                         fixed_res = self.network.check_email(suggestion)
@@ -381,11 +385,10 @@ class ValidationPipeline(RunControlMixin, PipelineSetupMixin, EnrichmentMixin,
                         data["suggested_status"] = fixed_res.get("status", "")
                         if fixed_res.get("status") in ("valid", "catchall"):
                             res["reason"] = (
-                                "%s. Похоже на опечатку: на %s такой ящик "
-                                "есть, но проверяли и хороним МЫ ЗАГРУЖЕННЫЙ "
-                                "адрес — решение за вами"
+                                "%s. %s; такой ящик есть, но проверяли и "
+                                "хороним МЫ ЗАГРУЖЕННЫЙ адрес — решение за вами"
                                 % (res.get("reason", ""),
-                                   suggestion.rsplit("@", 1)[1]))
+                                   suggestion_text(email, suggestion).rstrip("?")))
 
                 if raw_status == "greylisted" or (
                         raw_status == "unconfirmed" and not res.get("unconfirmed_final")):

@@ -14,7 +14,9 @@ class CatchAllMixin:
                 return False
 
         if self.memory is not None:
-            remembered = self.memory.catchall_get(domain)
+            remembered = (self.memory.catchall_get(domain, by_main_server=True)
+                          if self.has_backup_mx(domain)
+                          else self.memory.catchall_get(domain))
             if remembered is not None:
                 with self.catchall_lock:
                     if remembered:
@@ -99,6 +101,16 @@ class CatchAllMixin:
     def _is_never_catchall(self, domain):
         """Гигант, у которого catch-all не бывает: приём выдуманного адреса
         у него означает тарпитинг, а не настройку домена."""
+        low = str(domain or "").lower()
+        # По серверу узнаются и те домены гигантов, которых нет в списках
+        # (att.net, hotmail.be). Google и iCloud сюда не входят: у них живут и
+        # чужие домены, а те принимать всё подряд умеют.
+        return self._named_giant(low) or self._runs_on_giant(low)
+
+    def _named_giant(self, domain):
+        """Гигант из списка. Узнанному только по серверу выдуманный адрес
+        по-прежнему задаётся в каждом сеансе: имя в список вносят после
+        сверки, а сервер мог обслуживать и чужую настройку."""
         low = str(domain or "").lower()
         return (low in self.NEVER_CATCHALL or low in YAHOO_DOMAINS
                 or low in MICROSOFT_DOMAINS or low in AOL_DOMAINS)

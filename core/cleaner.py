@@ -1,7 +1,10 @@
 import os
 import re
 
+from .lookalike import near_provider, unmix_address
+from .mail_route import corporate_mail
 from .parser_pipeline import GLOBAL_VERIFIED_DOMAINS
+from .provider import is_free_mail_domain
 from core.email_syntax import to_ascii_domain, _lower_domain_only
 
 
@@ -100,6 +103,8 @@ class EmailCleaner:
         self.popular_domains = set(GLOBAL_VERIFIED_DOMAINS)
         self._sorted_domains = sorted(self.popular_domains, key=lambda d: (-len(d), d))
         
+        # mai.ru (институт), ao.com и gmc.com (торговые компании) отсюда убраны:
+        # у них своя живая почта, и пометка «опечатка» портила настоящие адреса.
         self._typo_map = {
             'gamil.com': 'gmail.com', 'gmial.com': 'gmail.com', 'gmal.com': 'gmail.com',
             'gmai.com': 'gmail.com', 'gmail.co': 'gmail.com', 'gmail.con': 'gmail.com',
@@ -118,7 +123,7 @@ class EmailCleaner:
             'hotmeil.com': 'hotmail.com', 'hotmsil.com': 'hotmail.com',
             'iclod.com': 'icloud.com', 'icoud.com': 'icloud.com', 'icloud.co': 'icloud.com',
             'icloude.com': 'icloud.com',
-            'mail.r': 'mail.ru', 'mai.ru': 'mail.ru', 'maill.ru': 'mail.ru',
+            'mail.r': 'mail.ru', 'maill.ru': 'mail.ru',
             'mail.rru': 'mail.ru', 'mall.ru': 'mail.ru',
             'yandex.r': 'yandex.ru', 'yanex.ru': 'yandex.ru', 'yandx.ru': 'yandex.ru',
             'yandez.ru': 'yandex.ru', 'yadex.ru': 'yandex.ru',
@@ -127,9 +132,8 @@ class EmailCleaner:
             'protonmail.co': 'protonmail.com', 'protnmail.com': 'protonmail.com',
             'protonmil.com': 'protonmail.com',
             'aol.co': 'aol.com', 'aol.con': 'aol.com', 'aool.com': 'aol.com',
-            'ao.com': 'aol.com',
             'zoho.co': 'zoho.com', 'zoho.con': 'zoho.com', 'zho.com': 'zoho.com',
-            'gmx.co': 'gmx.com', 'gmx.con': 'gmx.com', 'gmc.com': 'gmx.com',
+            'gmx.co': 'gmx.com', 'gmx.con': 'gmx.com',
             'rambler.r': 'rambler.ru', 'ramblr.ru': 'rambler.ru', 'ramblerr.ru': 'rambler.ru',
             'qq.co': 'qq.com', 'qq.con': 'qq.com',
             '163.co': '163.com', '163.con': '163.com',
@@ -367,9 +371,12 @@ class EmailCleaner:
     def установить_проверку_домена(self, проверка):
         self._проверка_домена = проверка if callable(проверка) else None
 
-    def suggest_domain_fix(self, email: str):
+    def suggest_domain_fix(self, email: str, mx=None, near=True):
         if not isinstance(email, str) or email.count("@") != 1:
             return None
+        латиницей = unmix_address(email, known=self.popular_domains)
+        if латиницей:
+            return латиницей
         local_part, domain = email.rsplit("@", 1)
         domain = domain.strip().lower().rstrip(".")
         if not local_part or not domain:
@@ -378,6 +385,13 @@ class EmailCleaner:
         fixed = self._typo_map.get(domain)
         if fixed and fixed != domain:
             return "%s@%s" % (local_part, fixed)
+        # Словарь собран из замеченных опечаток, а близость — только догадка:
+        # домен на почте Google, Microsoft 365 или за шлюзом ведёт компания.
+        if near and not corporate_mail(mx) and not is_free_mail_domain(domain):
+            рядом = near_provider(domain, known=self._живые_почтовики(),
+                                  words=self._английские_слова())
+            if рядом:
+                return "%s@%s" % (local_part, рядом)
         return None
 
     def clean_email(self, email: str) -> str:

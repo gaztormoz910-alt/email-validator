@@ -1,10 +1,14 @@
 # -*- coding: utf-8 -*-
 from core.heuristics import is_parked_domain
-from core.mail_constants import AOL_DOMAINS, NEEDS_CLEAN_IP_DOMAINS, YAHOO_DOMAINS
 from core.smtp_codes import classify_smtp_response, looks_transient
 
 LIAR_EXIT_REASON = ("Выход принял и выдуманный адрес, а другой выход его отверг — "
                     "лжёт выход, а не домен; адрес переспрашивается другим выходом")
+
+# Слова «service busy» здесь не случайны: по ним прогон откладывает адрес и
+# переспрашивает позже, когда основной сервер может ответить.
+BACKUP_ACCEPTS_ALL_REASON = ("Основной почтовый сервер домена не ответил (service busy), "
+                             "а запасной принимает любой адрес — о ящике не сказано")
 
 __all__ = ["AcceptanceMixin", "FORWARDING_MX", "forwarding_service", "rejects_fake"]
 
@@ -99,8 +103,7 @@ class AcceptanceMixin:
         домен = str(domain or "").lower()
         try:
             другой, _пойманы = self._pick_for_domain(
-                домен, домен in YAHOO_DOMAINS or домен in AOL_DOMAINS,
-                домен in NEEDS_CLEAN_IP_DOMAINS, "", proxy)
+                домен, *self.route_needs(домен), "", proxy)
         except Exception:
             return False
         if not другой or self._exit_of(другой) == self._exit_of(proxy):
@@ -145,6 +148,10 @@ class AcceptanceMixin:
         if via_vrfy and code == 252:
             code = None
         if code is not None and 200 <= code < 300:
+            if self.is_backup_mx(domain, mx):
+                result.update({"status": "unknown", "reason": BACKUP_ACCEPTS_ALL_REASON,
+                               "backup_accepts_all": True})
+                return
             if not via_vrfy and self._fake_rejected_elsewhere(domain, proxy, mx):
                 self._note_exit_lies(domain, proxy)
                 result.update({"status": "unknown", "reason": LIAR_EXIT_REASON,
@@ -158,7 +165,8 @@ class AcceptanceMixin:
         verdict = (classify_smtp_response(code, message) if code is not None
                    else {"status": "unknown", "reason": "контрольная проба сорвалась"})
         if rejects_fake(verdict, message):
-            self._note_fake_rejected(domain, proxy)
+            if not self.is_backup_mx(domain, mx):
+                self._note_fake_rejected(domain, proxy)
             result["control_rcpt"] = "rejected"
         else:
             result["control_rcpt"] = "inconclusive"
@@ -177,6 +185,12 @@ class AcceptanceMixin:
             return result
 
         excluded = result.get("control_rcpt") == "rejected"
+        if not excluded and self.is_backup_mx(domain, result.get("answered_by")):
+            # Отказ выдуманному от ОСНОВНОГО сервера не доказывает ничего о
+            # запасном, который и принял адрес: это разные серверы.
+            return self._downgrade(result, (
+                "Адрес принял запасной сервер, а знает ли он ящики домена, "
+                "проверить не удалось"))
         if not excluded and not result.get("via_vrfy"):
             excluded = self._fake_rejected_via(domain, result.get("proxy"))
         if not excluded and not result.get("via_vrfy") and mx_records:
@@ -213,7 +227,8 @@ class AcceptanceMixin:
         proxy = result.get("proxy")
         if proxy is None and self.has_proxies_configured():
             proxy = self._probe_proxy_for(domain)
-        answer = (self._probe_recipients([fake], mx_records[0], proxy=proxy) or [{}])[0]
+        answer = (self._probe_recipients([fake], result.get("answered_by") or mx_records[0],
+                                         proxy=proxy) or [{}])[0]
         status = answer.get("status")
         if status == "valid":
             result.update(self._mark_catchall(

@@ -218,7 +218,6 @@ class VerdictRevisionMixin:
                 st["valid"] = max(0, st["valid"] - 1)
 
     def _third_opinion(self, email, res, ctx=None, dom_key=""):
-        from core.mail_constants import AOL_DOMAINS, NEEDS_CLEAN_IP_DOMAINS, YAHOO_DOMAINS
         from core.smtp_codes import WEAK_REJECT_REASON
         net = self.network
         if net is None or "@" not in email:
@@ -235,8 +234,8 @@ class VerdictRevisionMixin:
             return None
         domain = email.rsplit("@", 1)[1].lower()
         try:
-            третий = net._pick_third(domain, domain in YAHOO_DOMAINS or domain in AOL_DOMAINS,
-                                     domain in NEEDS_CLEAN_IP_DOMAINS, первый, второй["proxy"])
+            третий = net._pick_third(domain, *net.route_needs(domain, mx), первый,
+                                     второй["proxy"])
             if третий is None:
                 return None
             ответ = net._do_single_ping(email, list(mx)[0], proxy=третий)

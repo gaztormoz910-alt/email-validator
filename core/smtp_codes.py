@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from typing import Dict, Iterable, Optional, Sequence, Tuple
 
 Verdict = Dict[str, str]
@@ -9,6 +10,9 @@ __all__ = [
     "enhanced_status",
     "looks_transient",
     "looks_like_ip_reputation",
+    "blames_our_ip",
+    "blames_sender",
+    "demands_tls",
     "TRANSIENT_TEXT_MARKERS",
     "IP_REPUTATION_MARKERS",
     "RECIPIENT_NEGATIONS",
@@ -35,6 +39,7 @@ _HARD_REPUTATION_MARKERS = (
     "listed by", "blocked using", "poor reputation", "bad reputation",
     "spamcop", "sorbs", "uceprotect", "abuseat", "spamrats", "senderscore",
     "sending mta", "sending ip", "ip address sending",
+    "cannot resolve your address",
 )
 
 _POLICY_MARKERS = IP_REPUTATION_MARKERS + (
@@ -63,6 +68,10 @@ _SENDER_SUBJECT_MARKERS = (
     "unknown sender", "sender address is not", "sender domain",
     "mail from rejected", "rejected mail from", "bad sender",
     "invalid sender", "sender not allowed",
+    # Пустого отправителя (<>) часть серверов режет как «чужой отскок». Жалоба
+    # опять на отправителя, а слова «invalid address» рядом читались приговором.
+    "backscatter", "null sender", "empty sender", "blank sender",
+    "null envelope sender", "empty envelope", "null reverse", "batv",
 )
 
 _RECIPIENT_SUBJECT_MARKERS = (
@@ -97,6 +106,96 @@ _NO_MAILBOX_PROOF = (
     "user is unknown", "invalid recipient", "unknown address",
     "account has been disabled or discontinued",
 )
+
+# Те же слова говорят и о нас («sender is not a valid user», «relaying
+# denied»), поэтому рядом с отправителем и пересылкой они не доказательство.
+_NO_MAILBOX_IF_NOT_ABOUT_US = (
+    "not a known user", "user not known", "userunknown",
+    "not a valid user", "not a valid recipient",
+    "no one at this address", "address could not be found",
+    "not present in directory", "mailbox not present",
+    "mailbox unallocated", "not in my validrcptto",
+)
+
+
+def _fold(text: object) -> str:
+    """Убрать надстрочные знаки: один и тот же отказ приходит и как «boîte», и
+    как «boite», и сравнивать их буква в букву нельзя."""
+    if not isinstance(text, str):
+        return ""
+    parts = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in parts if not unicodedata.combining(ch))
+
+
+# «Такого получателя нет» на языках крупных европейских почтовиков. Каждая
+# фраза называет получателя сама: общие слова вроде «inconnu» стоят и в отказах
+# отправителю.
+_NO_MAILBOX_FOREIGN = tuple(_fold(phrase) for phrase in (
+    "utilisateur inconnu", "destinataire inconnu", "utilisateur inexistant",
+    "destinataire inexistant", "boite inexistante", "compte inexistant",
+    "cette adresse n'existe pas", "ce compte n'existe pas",
+    "utilisateur n'existe pas", "destinataire n'existe pas",
+    "no existe ese usuario", "no existe dicha persona", "no existe el usuario",
+    "usuario no existe", "usuario desconocido", "usuario inexistente",
+    "destinatario desconocido", "la cuenta no existe", "buzon no existe",
+    "nessun utente simile", "utente sconosciuto", "utente inesistente",
+    "utente non esiste", "destinatario sconosciuto", "casella inesistente",
+    "adresse nicht gefunden", "empfänger unbekannt", "empfaenger unbekannt",
+    "unbekannter empfänger", "unbekannter empfaenger", "benutzer unbekannt",
+    "unbekannter benutzer", "empfänger nicht gefunden",
+    "benutzer existiert nicht", "postfach existiert nicht",
+    "adresse existiert nicht",
+    "usuario desconhecido", "usuário não existe", "conta inexistente",
+    "destinatário desconhecido", "caixa postal inexistente",
+    "gebruiker onbekend", "onbekende gebruiker", "onbekende ontvanger",
+    "nieznany uzytkownik", "nie ma takiego uzytkownika", "nie ma takiego konta",
+    "пользователь не найден", "нет такого пользователя", "ящик не найден",
+    "ящик не существует", "получатель не найден", "неизвестный пользователь",
+))
+
+_MAILBOX_FULL_FOREIGN = tuple(_fold(phrase) for phrase in (
+    "boite du destinataire pleine", "boite aux lettres pleine",
+    "boite pleine", "buzon lleno", "casella piena", "postfach voll",
+    "postfach ist voll", "caixa postal cheia", "ящик переполнен",
+))
+
+# Orange и Laposte: учётная запись есть, но закрыта самим почтовиком.
+_ACCOUNT_CLOSED = (
+    "compte du destinataire est bloque", "recipient account is blocked",
+    "recipient account isblocked", "boite du destinataire archivee",
+)
+
+# Счётчик чужих промахов («too many invalid recipients») — причина блокировки
+# нашего адреса, а не сведения о том ящике, о котором мы спросили.
+_COUNTED_MISSES_RE = re.compile(
+    r"(?:too many|many|number of|excessive|multiple)\s+(?:\w+\s+){0,2}"
+    r"(?:invalid|unknown|non-?existent|bad|undeliverable)\s+"
+    r"(?:recipients?|users?|address(?:es)?|mailbox(?:es)?)"
+    # И две жалобы на нас самих теми же словами: «от вашего IP не было ни
+    # одного верного получателя» и «MX домена отправителя ведёт в никуда».
+    r"|no valid recipients from|mx records? points? to non-?existent")
+
+_OUR_IP_RE = re.compile(
+    r"\b(?:this|your|the|source|remote|connecting) ip\b(?: address)?[^.]{0,60}?"
+    r"\b(?:blocked|banned|black ?listed|listed|refused|rejected|denied"
+    r"|sent too many|reputation)\b"
+    r"|\badresse ip\b[^.]{0,30}\bbloqu")
+
+# «Соединение закрыто» — про линию, а слово «closed» искалось как признак
+# закрытого ящика. Закрытая рассылка тоже существует, просто не для нас.
+_NOT_A_CLOSED_BOX_RE = re.compile(
+    r"\b(?:connection|session|channel|transmission|link|socket)\s+"
+    r"(?:(?:is|was|has been|will be|now)\s+)*(?:closed|terminated)"
+    r"|\bclosed\s+(?:the\s+)?(?:connection|transmission|channel|session)"
+    r"|\bclosed\s+(?:mailing\s+)?(?:list|group)")
+
+_TLS_MARKERS = (
+    "starttls", "start tls", "tls required", "tls is required", "requires tls",
+    "require tls", "must use tls", "encryption required",
+    "encryption is required", "encryption needed", "secure connection required",
+)
+_TLS_BROKEN = ("tls not available", "tls currently", "tls is not available",
+               "not supported", "unrecognized", "not recognized", "not implemented")
 
 _AMBIGUOUS_NO_MAILBOX = (
     "mailbox unavailable", "mailbox not available", "invalid mailbox",
@@ -138,7 +237,8 @@ _MAILBOX_FULL_MARKERS = (
     "user is over quota", "mailfolder is full", "inbox is full",
     "not enough space in mailbox", "mailbox size limit exceeded",
     "exceeded the storage", "user has exhausted",
-    "out of storage space",
+    "out of storage space", "full mailbox", "mailbox exceeds allowed size",
+    "would exceed maximum allowed storage", "space has been used up",
 )
 
 _SERVER_STORAGE_MARKERS = (
@@ -188,8 +288,66 @@ def looks_like_ip_reputation(reason: object) -> bool:
 
 def _decode(message: object) -> str:
     if isinstance(message, bytes):
-        return message.decode("utf-8", "ignore").lower()
+        try:
+            return message.decode("utf-8").lower()
+        except UnicodeDecodeError:
+            # Старые серверы отвечают в latin-1. Выброшенная буква превращала
+            # «boîte» в «bote», и отказ не узнавался ни на одном языке.
+            return message.decode("latin-1").lower()
     return str(message).lower()
+
+
+def _says_no_mailbox(message: object) -> bool:
+    msg = _decode(message)
+    text = _COUNTED_MISSES_RE.sub(" ", msg)
+    return (_contains(text, _NO_MAILBOX_PROOF)
+            or _contains(_fold(text), _NO_MAILBOX_FOREIGN)
+            or (_contains(text, _NO_MAILBOX_IF_NOT_ABOUT_US)
+                and not _contains(text, ("sender", "relay", "mail from"))))
+
+
+def _says_full(message: object) -> bool:
+    msg = _decode(message)
+    return (_contains(msg, _MAILBOX_FULL_MARKERS)
+            or _contains(_fold(msg), _MAILBOX_FULL_FOREIGN))
+
+
+def demands_tls(code: object, message: object) -> bool:
+    """Сервер отказался говорить без шифрования."""
+    if not isinstance(code, int) or not 400 <= code < 600:
+        return False
+    msg = _decode(message)
+    if _contains(msg, _TLS_BROKEN):
+        return False
+    enhanced = enhanced_status(msg)
+    return (enhanced is not None and enhanced[1:] == (7, 10)) or _contains(msg, _TLS_MARKERS)
+
+
+def blames_our_ip(code: object, message: object) -> bool:
+    """Отказано нашему адресу: менять отправителя бесполезно."""
+    if not isinstance(code, int) or code < 400:
+        return False
+    msg = _decode(message)
+    enhanced = enhanced_status(msg)
+    return ((enhanced is not None and enhanced[1:] in ((7, 23), (7, 25)))
+            or _contains(msg, _NO_PTR_MARKERS)
+            or _contains(msg, _HARD_REPUTATION_MARKERS)
+            or bool(_OUR_IP_RE.search(msg)))
+
+
+def blames_sender(code: object, message: object) -> bool:
+    """Отказано отправителю, а не получателю: с другим отправителем тот же
+    сервер ответит о ящике."""
+    if not isinstance(code, int) or code < 400 or code == 421:
+        return False
+    msg = _decode(message)
+    if blames_our_ip(code, msg):
+        return False
+    enhanced = enhanced_status(msg)
+    if enhanced is not None and enhanced[1:] in ((1, 7), (1, 8)):
+        return True
+    return (_contains(msg, _SENDER_SUBJECT_MARKERS)
+            and not _contains(msg, _RECIPIENT_SUBJECT_MARKERS))
 
 
 def classify_smtp_response(code: object, message: object) -> Verdict:
@@ -224,9 +382,10 @@ def classify_smtp_response(code: object, message: object) -> Verdict:
         if _contains(msg, _MESSAGE_SIZE_MARKERS):
             return result("unknown", f"{numeric} Ограничение на размер письма (о ящике не сказано)")
         full_code = enhanced is not None and enhanced[1:] == (2, 2)
-        no_mailbox = ((enhanced is not None and enhanced[1:] in ((1, 1), (1, 10)))
-                      or (enhanced is None and _contains(msg, _NO_MAILBOX_PROOF)))
-        if full_code or (_contains(msg, _MAILBOX_FULL_MARKERS) and not no_mailbox):
+        # Код 5.1.1 рядом со словами «ящик полон» ставят по ошибке (Orange).
+        # Отсутствие ящика здесь доказывают только слова о получателе.
+        no_mailbox = _says_no_mailbox(msg)
+        if full_code or (_says_full(msg) and not no_mailbox):
             return result("full", f"{numeric} Ящик переполнен — письмо не будет "
                                   "доставлено; переполняется обычно ящик, "
                                   "которым не пользуются")
@@ -303,6 +462,10 @@ def _classify_permanent(code: int, msg: object, enhanced: Enhanced,
     if isinstance(enhanced, (tuple, list)) and enhanced and enhanced[0] == 4:
         return result("risky", f"{code} Постоянный код с временным статусом (ящик не проверен)")
 
+    proof = _says_no_mailbox(msg)
+    if not proof and _OUR_IP_RE.search(msg):
+        return result("unknown", f"{code} Отказ по политике/репутации IP (ящик может существовать)")
+
     if _contains(msg, TRANSIENT_TEXT_MARKERS):
         return result("risky", f"{code} Временный отказ с постоянным кодом (ящик не проверен)")
 
@@ -315,7 +478,6 @@ def _classify_permanent(code: int, msg: object, enhanced: Enhanced,
                                  "— лимит приёма у получателя (rate limit), "
                                  "перепроверить позже")
 
-    proof = _contains(msg, _NO_MAILBOX_PROOF)
     reputation = _contains(msg, _HARD_REPUTATION_MARKERS)
 
     if (subject == 4 and detail == 1 and not reputation
@@ -325,6 +487,9 @@ def _classify_permanent(code: int, msg: object, enhanced: Enhanced,
 
     if reputation and not proof:
         return result("unknown", f"{code} Отказ по политике/репутации IP (ящик может существовать)")
+
+    if not proof and _contains(_fold(msg), _ACCOUNT_CLOSED):
+        return result("disabled", f"{code} Ящик отключён — письма не принимаются")
 
     sender_named = (subject == 1 and detail in (7, 8)) or (
         _contains(msg, _SENDER_SUBJECT_MARKERS)
@@ -356,7 +521,7 @@ def _classify_permanent(code: int, msg: object, enhanced: Enhanced,
     if code not in (521, 530, 535, 571):
         if subject == 2 and detail == 1:
             return result("disabled", f"{code} Ящик отключён — письма не принимаются")
-        if _contains(msg, _DISABLED_MARKERS):
+        if _contains(_NOT_A_CLOSED_BOX_RE.sub(" ", msg), _DISABLED_MARKERS):
             return result("disabled", f"{code} Ящик отключён — письма не принимаются")
 
     not_about_mailbox = subject in (3, 4, 6)

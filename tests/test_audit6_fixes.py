@@ -483,10 +483,27 @@ def test_typo_hint_appears_when_typo_domain_accepts_everything(monkeypatch, по
 
 def test_confirmed_valid_on_a_typo_map_domain_is_left_alone(monkeypatch, поднять):
     v = валидатор(monkeypatch, поднять(Принимает("ivan.petrov")))
-    итог = прогон(monkeypatch, v, ["ivan.petrov@mai.ru"], fix_typos=True)
-    статус, причина, данные = итог["ivan.petrov@mai.ru"]
+    итог = прогон(monkeypatch, v, ["ivan.petrov@maill.ru"], fix_typos=True)
+    статус, причина, данные = итог["ivan.petrov@maill.ru"]
     assert статус == "Valid"
     assert not данные.get("suggested_email")
+
+
+def test_mixed_alphabet_offers_the_latin_twin_and_keeps_the_address(monkeypatch, поднять):
+    """Русская «е» в имени и в домене: проверяется загруженное, рядом — подсказка."""
+    загружено = ["ivan.p\u0435trov@corp.ru", "netu.takogo@xn--gmil-63d.com"]
+    v = валидатор(monkeypatch, поднять(Принимает("ivan.petrov")))
+    итог = прогон(monkeypatch, v, загружено, fix_typos=True)
+    assert set(итог) == set(загружено), "адрес подменили молча"
+
+    статус, причина, данные = итог[загружено[0]]
+    assert статус != "Valid" and данные.get("suggested_email") == "ivan.petrov@corp.ru"
+    assert "смешаны" in причина and not данные.get("typo_of")
+
+    статус, причина, данные = итог[загружено[1]]
+    assert статус == "Invalid/Bounce"
+    assert данные.get("suggested_email") == "netu.takogo@gmail.com"
+    assert данные.get("typo_of") == "gmail.com"
 
 
 def test_port25_probe_verdicts():

@@ -22,8 +22,7 @@ import time
 from core.mxguard import filter_mx_hosts, resolves_to_private, REASON_PRIVATE
 from core.network_abort import AbortableMixin
 from core.mail_constants import (
-    YAHOO_DOMAINS, AOL_DOMAINS, NEEDS_CLEAN_IP_DOMAINS, NICHE_FREE_DOMAINS,
-    MICROSOFT_DOMAINS, LEGIT_HELO_NAMES, DNSBL_ZONES, SPAMHAUS_ZONE,
+    NEEDS_CLEAN_IP_DOMAINS, NICHE_FREE_DOMAINS, LEGIT_HELO_NAMES, DNSBL_ZONES, SPAMHAUS_ZONE,
     SPAMHAUS_SANITY_LISTED, SPAMHAUS_SANITY_CLEAN,
     PROXY_MAX_CONSECUTIVE_FAILS, MAIL_FROM_POOL, mail_from_for,
     _dkim_selectors_for,
@@ -98,6 +97,8 @@ from core.second_opinion import SecondOpinionMixin
 from core.confirmation import AcceptanceMixin
 from core.reject_control import RejectControlMixin
 from core.behind_gateway import BehindGatewayMixin
+from core.mail_route import MailRouteMixin
+from core.smtp_session import SmtpSessionMixin
 from core.dns_checks import DnsChecksMixin
 
 
@@ -137,7 +138,8 @@ def control_probe_address(domain):
 
 class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
                        CatchAllMixin, SecondOpinionMixin, AcceptanceMixin,
-                       RejectControlMixin, BehindGatewayMixin):
+                       RejectControlMixin, BehindGatewayMixin, MailRouteMixin,
+                       SmtpSessionMixin):
 
     def __init__(self, from_email="check@example.com", timeout=5, proxies=None,
                  proxy_dns=True):
@@ -301,6 +303,9 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
         if not proxy:
             return self.helo_name
         try:
+            name = self._exit_name(proxy)
+            if name:
+                return name
             exit_ip = self.exit_ip_of(proxy) or str(proxy)
             index = zlib.crc32(exit_ip.encode("utf-8", "ignore"))
             return LEGIT_HELO_NAMES[index % len(LEGIT_HELO_NAMES)]
@@ -313,7 +318,7 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
             return {"status": "unknown", "reason": "All Proxies Dead (прямое соединение запрещено)"}
 
         domain = email.split("@")[1].lower() if "@" in email else ""
-        from_addr = from_email or mail_from_for(domain)
+        from_addr = from_email or self._sender_for(mx_record, mail_from_for(domain))
         server = None
 
         if self._pause(self._mx_delay(mx_record)):
@@ -331,21 +336,24 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
         try:
             self.note_ip_use(proxy)
 
-            server = self._make_smtp_connection(proxy)
+            server = self._watch_line(self._make_smtp_connection(proxy), mx_record)
             _connect_started = time.monotonic()
             banner_code, banner_msg = server.connect(mx_record, 25)
-            self._note_latency(proxy, (time.monotonic() - _connect_started) * 1000)
+            if not self._habit(mx_record, "patience"):
+                self._note_latency(proxy, (time.monotonic() - _connect_started) * 1000)
             
             banner_text = banner_msg.decode('utf-8', 'ignore') if isinstance(banner_msg, bytes) else str(banner_msg)
 
+            helo_name = self._helo_for(proxy)
             try:
-                helo_name = self._helo_for(proxy)
                 ehlo_code, ehlo_msg = server.ehlo(helo_name)
                 if ehlo_code >= 500:
                     server.helo(helo_name)
             except Exception:
                 ehlo_msg = b""
-                server.helo(self._helo_for(proxy))
+                server.helo(helo_name)
+            if not proxy:
+                self._learn_direct_exit(mx_record, ehlo_msg)
 
             has_starttls = False
             try:
@@ -355,6 +363,8 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
                 ehlo_str = ehlo_msg.decode('utf-8', 'ignore').lower() if isinstance(ehlo_msg, bytes) else str(ehlo_msg).lower()
                 if 'starttls' in ehlo_str:
                     has_starttls = True
+            if self._habit(mx_record, "tls"):
+                self._start_tls(server, mx_record, helo_name)
 
             mail_options = []
             if has_non_ascii_local(email):
@@ -380,6 +390,9 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
             else:
                 mail_code, mail_msg = server.mail(from_addr)
             if mail_code >= 400:
+                mail_code, mail_msg, from_addr = self._insist_on_mail(
+                    server, mx_record, helo_name, from_addr, mail_options, mail_code, mail_msg)
+            if mail_code >= 400:
                 mail_text = mail_msg.decode('utf-8', 'ignore') if isinstance(mail_msg, bytes) else str(mail_msg)
                 low = mail_text.lower()
 
@@ -393,15 +406,19 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
                     reason = f"{mail_code} MAIL FROM Rejected (Email May Exist): {mail_text[:40]}"
                     self._update_proxy_score(proxy, False, mx_record=mx_record)
 
-                return {
+                return self._note_tls_hangup(mx_record, mail_code, mail_msg, {
                     "status": "unknown",
                     "reason": reason,
                     "smtp_banner": banner_text,
                     "server_outdated": self._is_server_outdated(banner_text),
                     "has_starttls": has_starttls,
-                }
+                })
 
+            if from_addr == "":
+                self._one_recipient_each(server)
             code, message = server.rcpt(email)
+            code, message, from_addr = self._insist_on_rcpt(
+                server, mx_record, helo_name, email, from_addr, mail_options, code, message)
 
             result = self._parse_smtp_response(code, message, email, domain)
 
@@ -430,14 +447,14 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
                 self._record_mx_error(mx_record, proxy)
 
             self._update_proxy_score(proxy, True)
-            return result
+            return self._note_tls_hangup(mx_record, code, message, result)
 
-        except smtplib.SMTPServerDisconnected:
+        except smtplib.SMTPServerDisconnected as e:
             self._update_proxy_score(proxy, False, mx_record=mx_record)
-            return {"status": "unknown", "reason": "Server Disconnected"}
-        except socket.timeout:
+            return self._call_failed("Server Disconnected", server, e)
+        except socket.timeout as e:
             self._update_proxy_score(proxy, False, mx_record=mx_record)
-            return {"status": "unknown", "reason": "Timeout"}
+            return self._call_failed("Timeout", server, e)
         except socks.ProxyConnectionError:
             self._update_proxy_score(proxy, False, mx_record=mx_record)
             return {"status": "unknown", "reason": "Proxy Dead"}
@@ -463,7 +480,7 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
             return [dict(fail) for _ in addresses]
 
         domain = addresses[0].split("@")[1].lower() if addresses and "@" in addresses[0] else ""
-        from_addr = from_email or mail_from_for(domain)
+        from_addr = from_email or self._sender_for(mx_record, mail_from_for(domain))
         results = []
         server = None
 
@@ -474,26 +491,40 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
         if not self._take(sem):
             return [dict(self.ABORTED) for _ in addresses]
         try:
-            server = self._make_smtp_connection(proxy)
+            server = self._watch_line(self._make_smtp_connection(proxy), mx_record)
             server.connect(mx_record, 25)
+            helo_name = self._helo_for(proxy)
             try:
-                helo_name = self._helo_for(proxy)
                 ehlo_code, _ = server.ehlo(helo_name)
                 if ehlo_code >= 500:
                     server.helo(helo_name)
             except Exception:
-                server.helo(self._helo_for(proxy))
+                server.helo(helo_name)
+            if self._habit(mx_record, "tls"):
+                self._start_tls(server, mx_record, helo_name)
 
             mail_code, mail_msg = server.mail(from_addr)
             if mail_code >= 400:
+                mail_code, mail_msg, from_addr = self._insist_on_mail(
+                    server, mx_record, helo_name, from_addr, [], mail_code, mail_msg)
+            if mail_code >= 400:
+                self._note_tls_hangup(mx_record, mail_code, mail_msg, {})
                 text = mail_msg.decode('utf-8', 'ignore') if isinstance(mail_msg, bytes) else str(mail_msg)
                 self._update_proxy_score(proxy, False, mx_record=mx_record)
                 fail = {"status": "unknown",
                         "reason": f"{mail_code} MAIL FROM Rejected: {text[:40]}"}
                 return [dict(fail) for _ in addresses]
 
+            if from_addr == "":
+                self._one_recipient_each(server)
             for address in addresses:
                 code, message = server.rcpt(address)
+                if not results:
+                    # Один раз на сеанс: если другой отправитель не помог с
+                    # первым адресом, не поможет и со вторым.
+                    code, message, from_addr = self._insist_on_rcpt(
+                        server, mx_record, helo_name, address, from_addr, [], code, message)
+                    self._note_tls_hangup(mx_record, code, message, {})
                 results.append(self._parse_smtp_response(code, message, address, domain))
                 if code == 421:
                     self._record_mx_error(mx_record, proxy)
@@ -539,8 +570,7 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
 
     def _probe_proxy_for(self, domain):
         domain = (domain or "").strip().lower()
-        needs_ptr = domain in YAHOO_DOMAINS or domain in AOL_DOMAINS
-        needs_clean = domain in NEEDS_CLEAN_IP_DOMAINS
+        needs_ptr, needs_clean = self.route_needs(domain)
         return (self._pick_for_domain(domain, needs_ptr, needs_clean)[0]
                 or self._pick_best_proxy(need_ptr=needs_ptr, need_clean=needs_clean))
 
@@ -549,8 +579,8 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
                           prefer_exit_of=None) -> dict:
         domain = email.split("@")[1].lower() if "@" in email else ""
 
-        needs_ptr = domain in YAHOO_DOMAINS or domain in AOL_DOMAINS
-        needs_clean = domain in NEEDS_CLEAN_IP_DOMAINS
+        family = self.mail_family(domain, mx_records)
+        needs_ptr, needs_clean = self.route_needs(domain, mx_records)
 
         if avoid_exit_of:
             needs_clean = True
@@ -564,9 +594,9 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
                            "Нужен прокси или VPS с PTR-записью."),
             }
 
-        if domain in YAHOO_DOMAINS or domain in AOL_DOMAINS:
+        if family == "yahoo":
             max_retries = 15 if self.proxies else 3
-        elif domain in MICROSOFT_DOMAINS:
+        elif family == "microsoft":
             max_retries = 8 if self.proxies else 2
         else:
             max_retries = 10 if self.proxies else 1
@@ -574,6 +604,7 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
         last_result = {"status": "unknown", "reason": "No Response"}
 
         deadline = time.monotonic() + self.address_deadline
+        silent_exits: set = set()
 
         for mx_record in mx_records:
             if time.monotonic() > deadline:
@@ -604,8 +635,22 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
                     return dict(self.ALL_EXITS_CAUGHT)
                 result = self._do_single_ping(email, mx_record, proxy=proxy,
                                               control_probe=control_probe)
+                if result.get("redial"):
+                    # Повторный звонок может длиться дольше всего срока адреса;
+                    # это время сервера, а не перебора, поэтому срок сдвигается.
+                    started = time.monotonic()
+                    result = self._ping_again_if_worth(
+                        email, mx_record, proxy, result, silent_exits, control_probe)
+                    deadline += time.monotonic() - started
+                result["answered_by"] = mx_record
                 if proxy:
                     result["proxy"] = proxy
+
+                if result.get("backup_accepts_all"):
+                    # Другой выход запасного сервера не изменит: он не знает
+                    # ящиков домена, откуда ни спроси.
+                    last_result = result
+                    break
 
                 if result["status"] == "valid":
                     return result
@@ -792,11 +837,11 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
                     result["reason"] = "Catch-All Domain (Unverifiable)"
                 result["mx_record"] = primary_mx
                 result["mx_records"] = mx_records
-                return result
+                return self._ask_behind_gateway(domain, probe_email, result, "",
+                                                original=email)
 
-        control = not skip_catchall
-        if skip_catchall:
-            control = self._time_to_recheck(domain)
+        named_giant = self._named_giant(domain)
+        control = not named_giant or self._time_to_recheck(domain)
         result = self.stealth_smtp_ping(probe_email, mx_records,
                                         control_probe=control,
                                         avoid_exit_of=avoid_exit_of,
@@ -813,8 +858,13 @@ class NetworkValidator(AbortableMixin, ProxyPoolMixin, DnsChecksMixin,
                 self._tarpit_domains.add(domain)
                 self._tarpit_pairs.add((str(self.exit_ip_of(result.get("proxy")) or result.get("proxy") or "прямое соединение").lower(), domain))
 
-        if not skip_catchall:
+        if not named_giant:
             result = self._confirm_acceptance(domain, result, mx_records)
+            if result["status"] == "catchall":
+                result["mx_record"] = primary_mx
+                result["mx_records"] = mx_records
+                return self._ask_behind_gateway(domain, probe_email, result, "",
+                                                original=email)
 
         if result["status"] == "invalid":
             honored = self.postmaster_is_honored(domain, primary_mx)

@@ -11,6 +11,7 @@ from core.bounded import BoundedCache
 from core.dns_resolver import (DNSUnavailable, ProxiedResolver, UnverifiedNoAnswer,
                                UnverifiedNXDOMAIN)
 from core.email_syntax import to_ascii_domain
+from core.mail_route import split_mx
 from core.mxguard import is_ip_literal
 from core.mail_constants import (DNSBL_ZONES, DNSBL_ZONES_IPV6, SPAMHAUS_ZONE,
                                  SPAMHAUS_SANITY_LISTED, SPAMHAUS_SANITY_CLEAN,
@@ -370,12 +371,13 @@ class DnsChecksMixin:
         if not callable(заверить):
             return None
         try:
-            ответ = sorted(заверить(domain, 'MX'), key=lambda x: x.preference)
-            if (len(ответ) == 1 and ответ[0].preference == 0
-                    and str(ответ[0].exchange) in ('.', '')):
+            ответ = list(заверить(domain, 'MX'))
+            пары = split_mx(ответ)
+            if ответ and not пары:
                 итог = []
             else:
-                итог = [str(r.exchange).rstrip('.') for r in ответ] or None
+                self._note_mx_order(domain, пары)
+                итог = [имя for _приоритет, имя in пары] or None
         except (UnverifiedNXDOMAIN, UnverifiedNoAnswer):
             # Подклассы NXDOMAIN/NoAnswer: строка ниже приняла бы их за
             # заверенное «нет» и похоронила бы домен. Сюда их приносить
@@ -424,16 +426,17 @@ class DnsChecksMixin:
         unverified = False
 
         try:
-            answers = self.resolver.resolve(domain, 'MX')
-            records = sorted(answers, key=lambda x: x.preference)
+            answers = list(self.resolver.resolve(domain, 'MX'))
+            pairs = split_mx(answers)
 
-            if len(records) == 1 and records[0].preference == 0 and str(records[0].exchange) in ['.', '']:
+            if answers and not pairs:
                 with self.mx_lock:
                     self.mx_cache[domain] = []
                 return []
 
-            result = [str(record.exchange).rstrip('.') for record in records]
+            result = [name for _preference, name in pairs]
             if result:
+                self._note_mx_order(domain, pairs)
                 with self.mx_lock:
                     self.mx_cache[domain] = result
                 return result

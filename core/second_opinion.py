@@ -1,9 +1,6 @@
 # -*- coding: utf-8 -*-
 import time
 
-from core.mail_constants import (AOL_DOMAINS, NEEDS_CLEAN_IP_DOMAINS,
-                                 YAHOO_DOMAINS)
-
 __all__ = ["SecondOpinionMixin"]
 
 
@@ -27,13 +24,24 @@ class SecondOpinionMixin:
             return нечем("в пуле не осталось прокси с другим выходным IP")
 
         others = [mx for mx in (mx_records or []) if mx != decided_on]
-        target = others[0] if others else decided_on
+        # Запасной сервер часто принимает всё подряд, и его «принят» отменял
+        # честный отказ основного. Он спрашивается последним, когда нет ни
+        # равного сервера, ни другого выхода.
+        равные = [mx for mx in others if not self.is_backup_mx(domain, mx)]
+        target = (равные[0] if равные
+                  else decided_on if first_proxy or not others else others[0])
         if not others and not first_proxy:
             return нечем("у домена один почтовый сервер, а проверка шла "
                          "без прокси — второго выхода тоже нет")
 
         second = self._do_single_ping(email, target, proxy=proxy)
         status = second.get("status")
+        # Без прокси второе мнение всегда даёт ДРУГОЙ сервер, поэтому приём
+        # выдуманного — свойство сервера, а не выхода: его «принят» не довод.
+        if (status == "valid" and (not proxy or self.is_backup_mx(domain, target))
+                and self._lies_about_fake(domain, target, proxy)):
+            return нечем("второй сервер (%s) принимает любой адрес — его «принят» "
+                         "отказ не отменяет" % target)
         if status == "valid" and proxy and self._lies_about_fake(domain, target, proxy):
             # «Принял» сказал выход, который принимает и выдуманный адрес: его
             self._note_exit_lies(domain, proxy)
@@ -54,8 +62,7 @@ class SecondOpinionMixin:
         if deadline is not None and time.monotonic() > deadline:
             return None
         domain = email.split("@")[1].lower() if "@" in email else ""
-        needs_ptr = domain in YAHOO_DOMAINS or domain in AOL_DOMAINS
-        needs_clean = domain in NEEDS_CLEAN_IP_DOMAINS
+        needs_ptr, needs_clean = self.route_needs(domain, mx_records)
 
         proxy, _все_пойманы = self._pick_for_domain(
             domain, needs_ptr, needs_clean, "", avoid_exit_of=first_proxy)

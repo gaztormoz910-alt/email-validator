@@ -30,9 +30,21 @@ YAHOO_DOMAINS = {
     "yahoo.gr", "yahoo.ro", "yahoo.hu", "yahoo.se", "yahoo.no", "yahoo.dk",
     "ymail.com", "rocketmail.com",
     "yahoo.ca", "yahoo.co.jp", "yahoo.in",
+    # Национальные зоны: почтовые серверы каждой сверены по DNS 24.12.2026.
+    "myyahoo.com", "yahoo.at", "yahoo.be", "yahoo.bg", "yahoo.cl", "yahoo.co.id",
+    "yahoo.co.il", "yahoo.co.kr", "yahoo.co.nz", "yahoo.co.th", "yahoo.co.za",
+    "yahoo.com.co", "yahoo.com.my", "yahoo.com.pe", "yahoo.com.tr", "yahoo.com.tw",
+    "yahoo.com.ua", "yahoo.com.ve", "yahoo.com.vn", "yahoo.cz", "yahoo.ee", "yahoo.fi",
+    "yahoo.ie", "yahoo.lt", "yahoo.lv", "yahoo.nl", "yahoo.pl", "yahoo.pt", "yahoo.sk",
 }
 
-AOL_DOMAINS = {"aol.com", "aim.com", "verizon.net", "games.com", "love.com"}
+# games.com и love.com убраны: у первого нет почты, второй обслуживает Google
+# (DNS 24.12.2026), и требование обратного DNS только мешало их проверять.
+AOL_DOMAINS = {
+    "aol.com", "aim.com", "verizon.net",
+    "aol.co.uk", "aol.com.au", "aol.com.br", "aol.de", "aol.es", "aol.fr", "aol.in",
+    "aol.it", "aol.jp", "aol.nl", "aol.pl", "aol.se",
+}
 
 NEEDS_CLEAN_IP_DOMAINS = {
     "outlook.com", "hotmail.com", "live.com", "msn.com", "hotmail.co.uk",
@@ -53,16 +65,37 @@ NICHE_FREE_DOMAINS = {
 MICROSOFT_DOMAINS = {
     "outlook.com", "hotmail.com", "hotmail.co.uk", "hotmail.fr", "hotmail.de",
     "hotmail.es", "hotmail.it", "live.com", "live.co.uk", "live.fr",
-    "msn.com", "passport.com"
+    "msn.com", "passport.com",
+    # Все отвечают серверами olc.protection.outlook.com (DNS 24.12.2026).
+    "hotmail.at", "hotmail.be", "hotmail.ca", "hotmail.ch", "hotmail.cl",
+    "hotmail.co.id", "hotmail.co.il", "hotmail.co.in", "hotmail.co.jp", "hotmail.co.kr",
+    "hotmail.co.nz", "hotmail.co.th", "hotmail.co.za", "hotmail.com.ar",
+    "hotmail.com.au", "hotmail.com.br", "hotmail.com.hk", "hotmail.com.my",
+    "hotmail.com.ph", "hotmail.com.sg", "hotmail.com.tr", "hotmail.com.tw",
+    "hotmail.com.ve", "hotmail.com.vn", "hotmail.dk", "hotmail.ee", "hotmail.fi",
+    "hotmail.gr", "hotmail.hu", "hotmail.ie", "hotmail.jp", "hotmail.lt", "hotmail.lv",
+    "hotmail.my", "hotmail.no", "hotmail.ph", "hotmail.pt", "hotmail.rs", "hotmail.se",
+    "hotmail.sg", "hotmail.sk", "live.at", "live.be", "live.ca", "live.ch", "live.cl",
+    "live.co.in", "live.co.kr", "live.co.za", "live.com.ar", "live.com.au",
+    "live.com.co", "live.com.mx", "live.com.my", "live.com.pe", "live.com.ph",
+    "live.com.pt", "live.com.sg", "live.com.ve", "live.de", "live.dk", "live.fi",
+    "live.ie", "live.in", "live.it", "live.jp", "live.nl", "live.no", "live.ph",
+    "live.ru", "live.se", "livemail.tw", "msn.nl", "outlook.at", "outlook.be",
+    "outlook.bg", "outlook.cl", "outlook.co.id", "outlook.co.il", "outlook.co.nz",
+    "outlook.co.th", "outlook.com.ar", "outlook.com.au", "outlook.com.br",
+    "outlook.com.pe", "outlook.com.tr", "outlook.com.ua", "outlook.com.vn",
+    "outlook.cz", "outlook.de", "outlook.dk", "outlook.es", "outlook.fr", "outlook.hu",
+    "outlook.ie", "outlook.in", "outlook.it", "outlook.jp", "outlook.kr", "outlook.lv",
+    "outlook.my", "outlook.ph", "outlook.pt", "outlook.ro", "outlook.sg", "outlook.sk",
+    "windowslive.com",
 }
 
+# Запасные имена на случай, когда о выходе ничего не известно. Оставлены
+# только существующие в DNS (сверено 24.12.2026): четыре прежних не находились,
+# и Postfix отвергал их настройкой reject_unknown_helo_hostname.
 LEGIT_HELO_NAMES = [
-    "mail.outbound-01.net",
     "smtp.delivery-gateway.com",
-    "mta01.mailforward.net",
-    "relay.outbound-smtp.org",
     "smtp-out.mailhost.net",
-    "mx01.emailgateway.net",
 ]
 
 DNSBL_ZONES = [

@@ -1,14 +1,24 @@
 import json
 import os
+import re
 import sqlite3
 import threading
 import datetime
+from core.mail_route import family_of_host
 from core.paths import data_path
 
 
 DEFAULT_CACHE_PATH = data_path("validation_cache.sqlite")
 
 CACHEABLE_STATUSES = ("Valid", "Invalid/Bounce")
+
+# Прежние версии читали «ящик полон» от Orange (552) и блокировку нашего IP у
+# GoDaddy (554) как «ящика нет». Приговор лежит в кэше 90 дней и пережил бы
+# исправление, поэтому записи без этой отметки переспрашиваются. Отметка, а не
+# дата: когда человек обновится, заранее неизвестно.
+_READ_BY = "_replies_read_by"
+_READING = 2
+_MISREAD_REPLY_RE = re.compile(r"\b55[24] Получателя не существует")
 
 
 def _utc_now():
@@ -132,13 +142,19 @@ class ResultCache:
 
         if age_days < 0 or age_days > self._ttl_days(status):
             return None
-
         try:
             data = json.loads(payload) if payload else {}
         except Exception:
             data = {}
         if not isinstance(data, dict):
             data = {}
+        if (data.pop(_READ_BY, None) != _READING and status == "Invalid/Bounce"
+                and _MISREAD_REPLY_RE.search(str(reason or ""))
+                # Отскок — доказательство письмом, а не чтением ответа на пробу.
+                and not str(reason).startswith(self.BOUNCE_REASON)
+                # Yahoo и AOL кодами 552 и 554 говорят «ящика нет» по праву.
+                and family_of_host(mx) != "yahoo"):
+            return None
 
         with self._lock:
             self.hits += 1
@@ -159,9 +175,10 @@ class ResultCache:
             return False
 
         try:
-            payload = json.dumps(data if isinstance(data, dict) else {}, ensure_ascii=False)
+            payload = json.dumps(dict(data if isinstance(data, dict) else {},
+                                      **{_READ_BY: _READING}), ensure_ascii=False)
         except Exception:
-            payload = "{}"
+            payload = json.dumps({_READ_BY: _READING})
 
         try:
             with self._lock:

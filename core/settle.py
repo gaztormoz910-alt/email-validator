@@ -2,6 +2,7 @@
 from core.cleaner import normalize_for_dedup
 from core.disposable import disposable_mx_owner, is_protected_domain
 from core.heuristics import trap_word_in_local
+from core.lookalike import same_domain, suggestion_text
 from core.verdict import verdict_confidence
 
 __all__ = ["SettleMixin", "DISPLAY_OF", "SettleContext"]
@@ -102,29 +103,39 @@ class SettleMixin:
         return True
 
 
-    def _mark_typo_domain(self, email, data, mx):
+    def _mark_typo_domain(self, email, data, mx, near=True):
         mx = mx or ""
         cleaner = getattr(self, "cleaner", None)
         if cleaner is None or not mx or mx == "N/A" or data.get("typo_of"):
             return
         try:
-            похоже = cleaner.suggest_domain_fix(email)
+            похоже = cleaner.suggest_domain_fix(email, mx, near=near)
         except Exception:
+            return
+        if похоже and same_domain(похоже, email):
+            # Чужая буква в имени ящика: домен настоящий, помечать его нельзя.
             return
         if похоже and "@" in похоже:
             data["typo_of"] = похоже.rsplit("@", 1)[1]
 
     def _typo_hint_on_live_mx(self, email, data, res, fix_typos):
-        self._mark_typo_domain(email, data, res.get("mx_record"))
+        # Подтверждённый ящик на честном сервере — не опечатка, как бы ни был
+        # похож домен; словарные опечатки помечаются при любом ответе.
+        self._mark_typo_domain(email, data, res.get("mx_record"),
+                               near=res.get("status") != "valid")
         if res.get("status") not in ("catchall", "unknown", "risky", "unconfirmed"):
             return
         if data.get("suggested_email"):
             return
+        cleaner = getattr(self, "cleaner", None)
+        if cleaner is not None and not cleaner.suggest_domain_fix(
+                email, res.get("mx_records") or res.get("mx_record")):
+            return
         self._подсказать_опечатку(email, data, fix_typos)
         подсказка = data.get("suggested_email")
         if подсказка:
-            res["reason"] = "%s | Похоже на опечатку: имелся в виду %s?" % (
-                res.get("reason", ""), подсказка.rsplit("@", 1)[1])
+            res["reason"] = "%s | %s" % (res.get("reason", ""),
+                                         suggestion_text(email, подсказка))
 
 
     def _settle(self, email, data, is_role, res, enable_ai, ctx):

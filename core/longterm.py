@@ -14,6 +14,8 @@ CATCHALL_TTL_HOURS = 30 * 24
 
 PROFILE_TTL_HOURS = 24
 
+CATCHALL_BY_MAIN = 2
+
 IP_LOAD_KEEP_DAYS = 7
 
 
@@ -95,7 +97,7 @@ class LongTermMemory:
             except Exception:
                 return None
 
-    def catchall_get(self, domain):
+    def catchall_get(self, domain, by_main_server=False):
         if not isinstance(domain, str) or not domain.strip():
             return None
         row = self._query(
@@ -105,6 +107,11 @@ class LongTermMemory:
             return None
         if _now() - float(row[1]) > CATCHALL_TTL_HOURS * 3600:
             return None
+        # Прежние версии писали «принимает всех» и со слов запасного сервера.
+        # Отличить такую запись по содержимому нельзя, поэтому домену с
+        # запасным сервером верим только по новой отметке, старую переспросим.
+        if by_main_server and int(row[0]) == 1:
+            return None
         return bool(row[0])
 
     def catchall_put(self, domain, is_catchall):
@@ -113,7 +120,7 @@ class LongTermMemory:
         done = self._query(
             "INSERT OR REPLACE INTO catchall (domain, is_catchall, seen_at) "
             "VALUES (?, ?, ?)",
-            (domain.strip().lower(), 1 if is_catchall else 0, _now()),
+            (domain.strip().lower(), CATCHALL_BY_MAIN if is_catchall else 0, _now()),
             commit=True)
         return done is not None
 

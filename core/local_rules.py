@@ -1,5 +1,7 @@
 import re
 
+from core.mail_constants import AOL_DOMAINS, MICROSOFT_DOMAINS, YAHOO_DOMAINS
+
 IMPOSSIBLE = "impossible"
 UNLIKELY = "unlikely"
 OK = "ok"
@@ -40,19 +42,13 @@ _register(
               "(точки не в счёт: они ничего не значат)"))
 
 _register(
-    ("yahoo.com", "ymail.com", "rocketmail.com", "yahoo.co.uk", "yahoo.fr",
-     "yahoo.de", "yahoo.es", "yahoo.it", "yahoo.ca", "yahoo.com.au",
-     "yahoo.co.in", "yahoo.com.br", "yahoo.gr", "yahoo.ro", "yahoo.se",
-     "yahoo.com.ar", "yahoo.com.hk", "yahoo.com.mx", "yahoo.com.ph",
-     "yahoo.com.sg", "yahoo.dk", "yahoo.hu", "yahoo.no",
-     "yahoo.co.jp", "yahoo.in"),
+    tuple(YAHOO_DOMAINS),
     Rule("Yahoo", r"^[a-z][a-z0-9_.]*$", min_len=4, max_len=32,
          starts=r"^[a-z]",
          note="имя Yahoo начинается с буквы, длина 4-32"))
 
 _register(
-    ("aol.com", "aim.com", "verizon.net", "love.com", "games.com",
-     "ygm.com", "wow.com", "aol.co.uk", "aol.de", "aol.fr"),
+    tuple(AOL_DOMAINS | {"ygm.com", "wow.com"}),
     Rule("AOL", r"^[a-z][a-z0-9_.]*$", min_len=3, max_len=32,
          starts=r"^[a-z]",
          note="имя AOL начинается с буквы, длина 3-32"))
@@ -74,9 +70,7 @@ _register(
          note="имя Mail.ru — латиница, цифры, точка, дефис и подчёркивание"))
 
 _register(
-    ("outlook.com", "hotmail.com", "live.com", "msn.com", "hotmail.co.uk",
-     "hotmail.fr", "hotmail.de", "hotmail.es", "hotmail.it", "live.co.uk",
-     "live.fr", "outlook.co.uk", "passport.com"),
+    tuple(MICROSOFT_DOMAINS | {"outlook.co.uk"}),
     Rule("Outlook", r"^[a-z0-9][a-z0-9._\-]*$", min_len=1, max_len=64,
          note="имя Outlook — латиница, цифры, точка, дефис и подчёркивание"))
 

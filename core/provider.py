@@ -1,6 +1,8 @@
 import time
 from collections import Counter
 
+from core.mail_constants import AOL_DOMAINS, MICROSOFT_DOMAINS, YAHOO_DOMAINS
+
 _PROVIDER_DOMAINS = {
     "Gmail": {"gmail.com", "googlemail.com"},
     "Outlook": {"outlook.com", "hotmail.com", "live.com", "msn.com",
@@ -11,7 +13,7 @@ _PROVIDER_DOMAINS = {
     "Yandex": {"yandex.ru", "ya.ru", "yandex.com", "yandex.by", "yandex.kz"},
     "iCloud": {"icloud.com", "me.com", "mac.com"},
     "Proton": {"protonmail.com", "protonmail.ch", "proton.me", "pm.me"},
-    "AOL": {"aol.com", "aim.com", "love.com", "games.com"},
+    "AOL": {"aol.com", "aim.com"},
     "GMX": {"gmx.com", "gmx.de", "gmx.net", "gmx.at"},
     "Zoho": {"zoho.com", "zohomail.com"},
     "Tutanota": {"tutanota.com", "tuta.io", "tutanota.de"},
@@ -19,6 +21,12 @@ _PROVIDER_DOMAINS = {
     "QQ": {"qq.com", "foxmail.com"},
     "NetEase": {"163.com", "126.com", "yeah.net"},
 }
+
+# Одни и те же домены раньше перечислялись в двух местах и расходились: движок
+# знал про hotmail.de, а состав базы показывал его как «Corporate».
+_PROVIDER_DOMAINS["Outlook"] |= MICROSOFT_DOMAINS
+_PROVIDER_DOMAINS["Yahoo"] |= YAHOO_DOMAINS
+_PROVIDER_DOMAINS["AOL"] |= AOL_DOMAINS - {"verizon.net"}
 
 _DOMAIN_TO_PROVIDER = {}
 for _prov, _domains in _PROVIDER_DOMAINS.items():
@@ -461,7 +469,7 @@ _FREE_MAIL_EXTRA = {
     "hushmail.com", "hush.com", "hushmail.me", "lavabit.com",
     "inbox.com", "mail2world.com", "myway.com", "excite.com", "lycos.com",
     "rocketmail.com", "ymail.com", "att.yahoo.com",
-    "aim.com", "love.com", "games.com", "wow.com", "netscape.net",
+    "aim.com", "wow.com", "netscape.net",
     "gmx.at", "gmx.ch", "gmx.fr", "gmx.co.uk", "gmx.us", "gmx.li",
     "mail.de", "email.de", "smart-mail.de", "unitybox.de", "onlinehome.de",
     "zoho.com", "zohomail.com", "zoho.eu", "zoho.in",
