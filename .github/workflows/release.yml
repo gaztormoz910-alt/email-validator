@@ -575,53 +575,16 @@ jobs:
             Windows: Tor лежит в проекте бинарниками под неё. Остальные движки
             и вся проверка почты работают везде одинаково.
 
-      - name: Delete previous releases
-        run: |
-          python3 - << 'PY'
-          import json, os, urllib.request
-          token = os.environ["GITHUB_TOKEN"]
-          repo = os.environ["GITHUB_REPOSITORY"]
-          keep_tag = os.environ["KEEP_TAG"]
-          headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
-          page = 1
-          keep_id = None
-          while True:
-              req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases?per_page=100&page={page}", headers=headers)
-              with urllib.request.urlopen(req) as resp:
-                  rels = json.loads(resp.read().decode("utf-8"))
-              if not rels:
-                  break
-              for r in rels:
-                  if r.get("tag_name") == keep_tag:
-                      keep_id = r["id"]
-                  else:
-                      dreq = urllib.request.Request(
-                          f"https://api.github.com/repos/{repo}/releases/{r['id']}",
-                          headers=headers,
-                          method="DELETE",
-                      )
-                      with urllib.request.urlopen(dreq):
-                          print("Deleted old release", r.get("id"), r.get("tag_name"))
-              if len(rels) < 100:
-                  break
-              page += 1
-          if keep_id is not None:
-              preq = urllib.request.Request(
-                  f"https://api.github.com/repos/{repo}/releases/{keep_id}",
-                  data=json.dumps({"make_latest": "true", "draft": False}).encode("utf-8"),
-                  headers={**headers, "Content-Type": "application/json"},
-                  method="PATCH",
-              )
-              with urllib.request.urlopen(preq):
-                  print("Ensured make_latest=true on release", keep_id, keep_tag)
-          PY
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          KEEP_TAG: ${{ github.ref_name }}
-
       - name: Спрятать прежние релизы в черновики
-        run: python3 tools/hide_old_releases.py --keep "${{ github.ref_name }}" --apply
+        shell: bash
+        run: |
+          set +e
+          OUT=$(python3 tools/hide_old_releases.py --keep "${{ github.ref_name }}" --apply 2>&1); RC=$?
+          echo "$OUT"
+          if [ $RC -ne 0 ]; then
+            echo "::error title=Скрытие прежних релизов::$(echo "$OUT" | tail -8 | paste -sd '~' -)"
+            exit $RC
+          fi
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}

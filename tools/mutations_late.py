@@ -801,4 +801,13 @@ LATE_MUTATIONS = [
         "guards": ["tests/test_criteria_1224.py"],
         "why": "«Годен» на att.net и hotmail.be держался бы на вере, а не на отказе выдуманному",
     },
+    {
+        "id": "M193",
+        "title": "404 вместо «Latest» снова роняет скрытие прежнего релиза",
+        "path": "tools/hide_old_releases.py",
+        "old": "        if сбой.code != 404:\n            raise\n",
+        "new": "        raise\n",
+        "guards": ["tests/test_hide_old_releases.py"],
+        "why": "выпуск краснел бы из-за того, что GitHub ещё не обновил список",
+    },
 ]

@@ -214,7 +214,44 @@ class GitHubСОтстающимLatest(ПоддельныйGitHub):
         return ПоддельныйGitHub.__call__(self, метод, путь, токен, тело)
 
 
+class GitHubБезLatest(GitHubСОтстающимLatest):
+    """Сразу после скрытия «последнего» релиза ещё нет: GitHub отвечает 404."""
+
+    код = 404
+
+    def __call__(self, метод, путь, токен=None, тело=None):
+        if путь.endswith("/releases/latest") and self.latest_вызовов < self.отстаёт:
+            self.latest_вызовов += 1
+            raise _http(self.код)
+        return ПоддельныйGitHub.__call__(self, метод, путь, токен, тело)
+
+
+class TestСценарийВыпуска(unittest.TestCase):
+
+    def test_прежний_выпуск_прячется_а_не_удаляется(self):
+        """Удалённые файлы не вернуть, а новый выпуск может оказаться хуже старого."""
+        корень = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(корень, ".github", "workflows", "release.yml"),
+                  encoding="utf-8") as f:
+            сценарий = f.read()
+        self.assertNotIn("DELETE", сценарий)
+        self.assertNotIn("release delete", сценарий)
+        self.assertIn('hide_old_releases.py --keep "${{ github.ref_name }}" --apply', сценарий)
+
+
 class TestСверкаСПаузой(unittest.TestCase):
+
+    def test_404_вместо_latest_это_ещё_не_провал(self):
+        api = GitHubБезLatest(["v1.3.7", "v1.3.6"], отстаёт=2)
+        код, вывод = выполнить(api)
+        self.assertEqual(код, 0)
+        self.assertIn("HIDE_OLD_RELEASES_OK", вывод)
+
+    def test_отказ_в_правах_на_latest_не_прячется_за_повторами(self):
+        api = GitHubБезLatest(["v1.3.7", "v1.3.6"], отстаёт=2)
+        api.код = 403
+        with self.assertRaises(urllib.error.HTTPError):
+            выполнить(api)
 
     def test_запаздывающий_latest_не_роняет_шаг(self):
         api = GitHubСОтстающимLatest(["v1.3.7", "v1.3.6"], отстаёт=2)
