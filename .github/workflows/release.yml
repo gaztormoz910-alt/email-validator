@@ -516,7 +516,14 @@ jobs:
           path: MailFact-linux-x86_64.tar.gz
 
   release:
-    needs: [windows, macos, linux]
+    # macOS в needs нет намеренно. GitHub периодически не выдаёт macOS-раннер
+    # (поле runner пустое, джоб висит ~15 мин и отменяется), и тогда весь
+    # релиз не выходил, хотя Windows и Linux собрались. Владелец работает с
+    # Windows, поэтому релиз обязан выходить с готовым Windows-exe и Linux,
+    # не завися от доступности macOS. Если macOS всё-таки соберётся — его
+    # .dmg попадёт в релиз (файл ниже необязательный); не соберётся — релиз
+    # всё равно выйдет с остальными ОС.
+    needs: [windows, linux]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     steps:
@@ -540,7 +547,10 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           name: MailFact ${{ steps.ver.outputs.version }}
-          fail_on_unmatched_files: true
+          # false: macOS .dmg может отсутствовать, когда macOS-раннер не дали.
+          # Остальные файлы гарантированы — у джобов windows/linux upload идёт
+          # с if-no-files-found: error, то есть без них release не запустится.
+          fail_on_unmatched_files: false
           make_latest: true
           files: |
             артефакты/windows/MailFact.exe
