@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import io
 import os
+import struct
 import sys
 
 try:
@@ -20,6 +21,74 @@ from tools.make_icon import (ИМЯ, РАЗМЕРЫ, _srgb_to_linear,
 
 ПОРОГ_ОТКЛОНЕНИЯ = 12.0
 ПОРОГ_ЯРКОСТИ = 0.05
+
+# --- Метаданные картинок (EXIF/author/Software/time/GPS) ---
+# ЗАЧЕМ отдельно от check_privacy.py: тот ищет следы КОНКРЕТНОЙ машины сборки
+# (домашняя папка, хостнейм, git-имя). А generic-поля — кто и чем рисовал,
+# когда, где снято (GPS) — он не ловит. Сейчас ассеты чисты, потому что
+# make_icon.py пересобирает их через PIL, а PIL такие поля не пишет. Этот
+# гейт стережёт, чтобы в assets/ не просочился рукодельный файл с такими
+# полями: иначе он молча уедет в exe. Эти чанки и есть носители следа.
+_PNG_SIG = bytes([137, 80, 78, 71, 13, 10, 26, 10])
+_PNG_МЕТА = {b"tEXt", b"iTXt", b"zTXt", b"eXIf", b"tIME", b"iCCP"}
+
+
+def _мета_в_png(данные):
+    """Имена авторских/временных/аппаратных чанков в одном PNG (пусто — чисто)."""
+    if данные[:8] != _PNG_SIG:
+        return []
+    найдено, i, n = [], 8, len(данные)
+    while i + 8 <= n:
+        длина = struct.unpack(">I", данные[i:i + 4])[0]
+        тип = данные[i + 4:i + 8]
+        if тип in _PNG_МЕТА:
+            найдено.append(тип.decode("ascii"))
+        if тип == b"IEND":
+            break
+        i += 12 + длина
+    return найдено
+
+
+def мета_чанки_ассета(путь):
+    """[(кадр, чанк)] мета-полей во всём файле PNG/ICO/ICNS, по всем кадрам."""
+    with open(путь, "rb") as f:
+        d = f.read()
+    низ = путь.lower()
+    из = []
+    if низ.endswith(".png"):
+        из += [("png", c) for c in _мета_в_png(d)]
+    elif низ.endswith(".ico") and d[:4] == b"\x00\x00\x01\x00":
+        for k in range(struct.unpack("<H", d[4:6])[0]):
+            шапка = 6 + k * 16
+            разм = struct.unpack("<I", d[шапка + 8:шапка + 12])[0]
+            смещ = struct.unpack("<I", d[шапка + 12:шапка + 16])[0]
+            из += [("ico%d" % k, c) for c in _мета_в_png(d[смещ:смещ + разм])]
+    elif низ.endswith(".icns") and d[:4] == b"icns":
+        i, k = 8, 0
+        while i + 8 <= len(d):
+            длина = struct.unpack(">I", d[i + 4:i + 8])[0]
+            if длина < 8 or i + длина > len(d):
+                break
+            тело = d[i + 8:i + длина]
+            из += [("icns%d" % k, c) for c in _мета_в_png(тело)]
+            if тело[:8] == _PNG_SIG:
+                k += 1
+            i += длина
+    return из
+
+
+def _грязный_png_для_контроля():
+    """Минимальный PNG с чанком tEXt — детектор обязан его увидеть (без него
+    проверка «чанков нет» ничего не доказывает: она прошла бы и будучи слепой)."""
+    import zlib as _zl
+
+    def чанк(тип, тело):
+        return (struct.pack(">I", len(тело)) + тип + тело
+                + struct.pack(">I", _zl.crc32(тип + тело) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    return (_PNG_SIG + чанк(b"IHDR", ihdr) + чанк(b"tEXt", b"Software\x00x")
+            + чанк(b"IDAT", _zl.compress(b"\x00\x00\x00\x00")) + чанк(b"IEND", b""))
 
 
 def кадры_из_ico(путь):
@@ -171,6 +240,25 @@ def main():
             print("  %s %4d px  отклонение %6.2f  яркость %+6.2f%%"
                   % ("ok  " if ок else "НЕТ ", size, d,
                      100.0 * (я - эталонная) / эталонная if эталонная else 0.0))
+
+    print()
+    print("4. МЕТАДАННЫЕ КАРТИНОК (EXIF/author/Software/time/GPS — должно быть пусто)")
+    for имя in (ИМЯ + ".png", ИМЯ + ".ico", ИМЯ + ".icns"):
+        п = os.path.join(активы, имя)
+        if not os.path.exists(п):
+            continue
+        поля = мета_чанки_ассета(п)
+        if поля:
+            плохо += 1
+            print("  НЕТ  %s: %s" % (имя, ", ".join("%s:%s" % кв for кв in поля)))
+        else:
+            print("  ok   %s: мета-чанков нет" % имя)
+    контроль = _мета_в_png(_грязный_png_для_контроля())
+    if not контроль:
+        плохо += 1
+    print("  %s обратный контроль: синтетический грязный PNG даёт %s"
+          % ("ok  " if контроль else "НЕТ ",
+             контроль or "НИЧЕГО — детектор слеп!"))
 
     print()
     if плохо:
